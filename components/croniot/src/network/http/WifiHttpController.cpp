@@ -2,20 +2,13 @@
 #include "../NetworkManager.h"
 #include "esp_log.h"
 #include "esp_http_client.h"
-
-#define TAG "WifiHttpController"
-
-#include "WifiHttpController.h"
-#include "../NetworkManager.h"
-#include "esp_log.h"
-#include "esp_http_client.h"
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
-#include <array>
 #include <cinttypes>
 #include <cstring>
 
 #include "../../log/FailureStreak.h"
+#include "MutedLibraryLogs.h"
 
 #define TAG "WifiHttpController"
 
@@ -27,31 +20,6 @@ namespace {
 // takes. Only the first failure of a streak is described; the following ones
 // would repeat the same ~20 lines (this file's, plus ESP-IDF's own) each time.
 croniot::log::FailureStreak g_failures;
-
-// ESP-IDF's HTTP stack logs every failed connect at error level under these
-// tags. They add nothing to the failure already reported here, so they are
-// muted while a streak lasts, and put back as they were.
-class MutedLibraryLogs {
-public:
-    explicit MutedLibraryLogs(bool mute) : mute_(mute) {
-        if (!mute_) return;
-        for (size_t i = 0; i < kTags.size(); ++i) {
-            previous_[i] = esp_log_level_get(kTags[i]);
-            esp_log_level_set(kTags[i], ESP_LOG_NONE);
-        }
-    }
-    ~MutedLibraryLogs() {
-        if (!mute_) return;
-        for (size_t i = 0; i < kTags.size(); ++i) esp_log_level_set(kTags[i], previous_[i]);
-    }
-    MutedLibraryLogs(const MutedLibraryLogs&) = delete;
-    MutedLibraryLogs& operator=(const MutedLibraryLogs&) = delete;
-
-private:
-    static constexpr std::array<const char*, 3> kTags = {"esp-tls", "transport_base", "HTTP_CLIENT"};
-    bool mute_;
-    std::array<esp_log_level_t, 3> previous_{};
-};
 
 void reportFailure(const std::string& route, const char* cause) {
     if (g_failures.recordFailure(cause)) {
