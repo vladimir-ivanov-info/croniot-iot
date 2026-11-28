@@ -63,9 +63,10 @@ constexpr TickType_t kTickPeriod = pdMS_TO_TICKS(5000);
 constexpr uint64_t kGateRetryMs = 60 * 1000;
 constexpr uint64_t kDownloadRetryMs = 10 * 60 * 1000;
 constexpr int kHttpTimeoutMs = 15000;
-// ota_progress every 10 %: ten small events per update, enough for a
-// progress bar without filling the journal.
-constexpr int kProgressStepPercent = 10;
+// ota_progress: at most one event per interval, whatever the download speed
+// (each one is a journal write and an MQTT message). The web polls every 2 s
+// while an update runs, so a bit more than that keeps its bar moving.
+constexpr uint64_t kProgressMinIntervalMs = 2500;
 
 // The network LED blinks during an update (half period: lit, then dark).
 // Slow while the image arrives (it is written to flash as it comes, there is
@@ -522,6 +523,7 @@ Result Controller::download(const Manifest& m) {
     uint64_t writeUs = 0;
     uint32_t nextProgress = 256 * 1024;
     int reportedPercent = -1;
+    uint64_t reportedAtMs = 0;
     for (;;) {
         const int64_t readStart = esp_timer_get_time();
         int n = esp_http_client_read(client, reinterpret_cast<char*>(buf.get()), kChunkSize);
@@ -552,9 +554,11 @@ Result Controller::download(const Manifest& m) {
             ESP_LOGI(TAG, "%" PRIu32 " / %" PRIu32 " KB", total / 1024, m.size / 1024);
             nextProgress += 256 * 1024;
         }
-        int percent = progressToReport(total, m.size, reportedPercent, kProgressStepPercent);
+        const uint64_t nowMs = uptimeMs();
+        int percent = progressToReport(total, m.size, reportedPercent, nowMs, reportedAtMs, kProgressMinIntervalMs);
         if (percent >= 0) {
             reportedPercent = percent;
+            reportedAtMs = nowMs;
             log::event("ota_progress", log::Level::Info,
                        {{"version", m.version}, {"percent", std::to_string(percent)},
                         {"requestId", m.requestId}});

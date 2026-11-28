@@ -168,12 +168,15 @@ OtaRecord decodeRecord(const std::string& blob) {
     return r;
 }
 
-int progressToReport(uint32_t written, uint32_t total, int lastReported, int stepPercent) {
-    if (total == 0 || stepPercent <= 0) return -1;
-    uint64_t percent = static_cast<uint64_t>(std::min(written, total)) * 100 / total;
-    int reached = static_cast<int>(percent) / stepPercent * stepPercent;
-    if (written >= total) reached = 100;
-    return reached > lastReported ? reached : -1;
+int progressToReport(uint32_t written, uint32_t total, int lastReported, uint64_t nowMs,
+                     uint64_t lastReportedAtMs, uint64_t minIntervalMs) {
+    if (total == 0 || lastReported >= 100) return -1;
+    const int percent = static_cast<int>(static_cast<uint64_t>(std::min(written, total)) * 100 / total);
+    if (percent >= 100) return 100;
+    if (lastReported < 0) return percent;
+    if (percent <= lastReported) return -1;
+    if (nowMs < lastReportedAtMs || nowMs - lastReportedAtMs < minIntervalMs) return -1;
+    return percent;
 }
 
 std::string isoBuildTime(const char* date, const char* time) {
