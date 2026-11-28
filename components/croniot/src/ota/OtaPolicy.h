@@ -126,15 +126,24 @@ bool recordProbeResult(OtaRecord& record, ProbeVerdict verdict, uint8_t maxAttem
 
 // NVS stores the record as one string blob.
 // Download progress for the `ota_progress` event: the percent to report
-// once `written` of `total` bytes are in, or -1 while the next multiple
-// of `stepPercent` above `lastReported` has not been reached. 100 is
-// reported too, when the last byte arrives (verification comes after).
-int progressToReport(uint32_t written, uint32_t total, int lastReported, int stepPercent);
+// now, or -1 for none. It is limited by time, not by percent, so the cost
+// (a journal write and an MQTT message per event) does not depend on how
+// fast the download is: at most one event per `minIntervalMs`, and only when
+// the percent has grown since `lastReported` (-1 before the first one).
+// The first chunk is reported at once, and 100 as soon as the last byte
+// arrives, ignoring the interval (verification comes after). Times are the
+// caller's uptime in ms; a clock that goes backwards reports nothing.
+int progressToReport(uint32_t written, uint32_t total, int lastReported, uint64_t nowMs,
+                     uint64_t lastReportedAtMs, uint64_t minIntervalMs);
 
 // esp_app_desc_t's build date and time ("Nov  7 2026", "15:12:16", the
 // __DATE__/__TIME__ format) as "2026-11-07T15:12:16", so the value has
 // no spaces in an event's key=value message. Empty if it doesn't parse.
 std::string isoBuildTime(const char* date, const char* time);
+
+// Transfer speed in KB/s (1 KB = 1024 bytes) for `bytes` moved in `elapsedMs`,
+// rounded down; 0 when no time has passed.
+uint32_t throughputKBps(uint32_t bytes, uint64_t elapsedMs);
 
 std::string encodeRecord(const OtaRecord& record);
 OtaRecord decodeRecord(const std::string& blob);

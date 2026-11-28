@@ -211,28 +211,51 @@ TEST(OtaPolicyTest, GarbageDecodesToAnEmptyRecord) {
     EXPECT_TRUE(decodeRecord("v1\n1\na\nb\nc\n1\n\n3\nx\ty\n").requestId.empty());
 }
 
-TEST(OtaProgressTest, ReportsEachStepOnce) {
-    const uint32_t total = 1000;
-    EXPECT_EQ(progressToReport(50, total, -1, 10), 0);   // the first chunk says "started"
-    EXPECT_EQ(progressToReport(80, total, 0, 10), -1);   // still below 10 %
-    EXPECT_EQ(progressToReport(100, total, 0, 10), 10);
-    EXPECT_EQ(progressToReport(150, total, 10, 10), -1);
+TEST(OtaProgressTest, TheFirstChunkIsReportedAtOnce) {
+    EXPECT_EQ(progressToReport(50, 1000, -1, 0, 0, 2500), 5);
 }
 
-TEST(OtaProgressTest, ABigChunkJumpsToTheStepItReached) {
-    EXPECT_EQ(progressToReport(470, 1000, 10, 10), 40);
+TEST(OtaProgressTest, NothingBeforeTheIntervalHasPassed) {
+    EXPECT_EQ(progressToReport(200, 1000, 5, 1000, 0, 2500), -1);
+    EXPECT_EQ(progressToReport(200, 1000, 5, 2499, 0, 2500), -1);
 }
 
-TEST(OtaProgressTest, TheLastByteIsAlwaysHundred) {
-    // 999 of 1000 rounds down to 99 %, which is still 90 at a 10 % step.
-    EXPECT_EQ(progressToReport(999, 1000, 80, 10), 90);
-    EXPECT_EQ(progressToReport(1000, 1000, 90, 10), 100);
-    EXPECT_EQ(progressToReport(1000, 1000, 100, 10), -1);
+TEST(OtaProgressTest, ReportsTheRealPercentOnceTheIntervalHasPassed) {
+    EXPECT_EQ(progressToReport(200, 1000, 5, 2500, 0, 2500), 20);
+    EXPECT_EQ(progressToReport(470, 1000, 20, 5000, 2500, 2500), 47);
 }
 
-TEST(OtaProgressTest, BadInputReportsNothing) {
-    EXPECT_EQ(progressToReport(10, 0, -1, 10), -1);
-    EXPECT_EQ(progressToReport(10, 100, -1, 0), -1);
+TEST(OtaProgressTest, ASlowDownloadStillReportsAtTheSameRate) {
+    // 1 % in 3 s: reported every time the interval passes, not every 10 %.
+    EXPECT_EQ(progressToReport(11, 1000, 0, 3000, 0, 2500), 1);
+}
+
+TEST(OtaProgressTest, NoRepeatWhenThePercentHasNotGrown) {
+    EXPECT_EQ(progressToReport(205, 1000, 20, 9000, 0, 2500), -1);  // still 20 %
+    EXPECT_EQ(progressToReport(100, 1000, 20, 9000, 0, 2500), -1);  // never goes down
+}
+
+TEST(OtaProgressTest, TheLastByteIsReportedAtOnceEvenInsideTheInterval) {
+    EXPECT_EQ(progressToReport(1000, 1000, 97, 10, 0, 2500), 100);
+    // 999 of 1000 is 99 %: that one still waits for the interval.
+    EXPECT_EQ(progressToReport(999, 1000, 97, 10, 0, 2500), -1);
+    EXPECT_EQ(progressToReport(999, 1000, 97, 2600, 0, 2500), 99);
+}
+
+TEST(OtaProgressTest, HundredIsReportedOnlyOnce) {
+    EXPECT_EQ(progressToReport(1000, 1000, 100, 9999, 0, 2500), -1);
+}
+
+TEST(OtaProgressTest, MoreBytesThanTheTotalCountsAsHundred) {
+    EXPECT_EQ(progressToReport(1200, 1000, 50, 0, 0, 2500), 100);
+}
+
+TEST(OtaProgressTest, ClockGoingBackwardsReportsNothing) {
+    EXPECT_EQ(progressToReport(500, 1000, 20, 100, 5000, 2500), -1);
+}
+
+TEST(OtaProgressTest, ZeroTotalReportsNothing) {
+    EXPECT_EQ(progressToReport(10, 0, -1, 0, 0, 2500), -1);
 }
 
 TEST(OtaBuildTimeTest, ConvertsTheCompilerFormat) {
@@ -244,4 +267,22 @@ TEST(OtaBuildTimeTest, GarbageGivesEmpty) {
     EXPECT_EQ(isoBuildTime("Foo  7 2026", "15:12:16"), "");
     EXPECT_EQ(isoBuildTime("Nov  7 2026", "late"), "");
     EXPECT_EQ(isoBuildTime(nullptr, "15:12:16"), "");
+}
+
+TEST(OtaThroughputTest, KilobytesPerSecond) {
+    EXPECT_EQ(throughputKBps(2'048'000, 50'000), 40u);  // 2000 KB in 50 s
+    EXPECT_EQ(throughputKBps(1024, 1000), 1u);
+}
+
+TEST(OtaThroughputTest, RoundsDown) {
+    EXPECT_EQ(throughputKBps(1500, 1000), 1u);
+}
+
+TEST(OtaThroughputTest, NoTimeElapsedGivesZeroNotADivisionByZero) {
+    EXPECT_EQ(throughputKBps(4096, 0), 0u);
+}
+
+TEST(OtaThroughputTest, LargeImagesDoNotOverflow) {
+    // bytes * 1000 would overflow 32 bits.
+    EXPECT_EQ(throughputKBps(4'000'000'000u, 1'000'000), 3906u);
 }
