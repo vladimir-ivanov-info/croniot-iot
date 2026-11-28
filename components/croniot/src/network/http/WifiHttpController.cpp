@@ -2,20 +2,32 @@
 #include "../NetworkManager.h"
 #include "esp_log.h"
 #include "esp_http_client.h"
-
-#define TAG "WifiHttpController"
-
-#include "WifiHttpController.h"
-#include "../NetworkManager.h"
-#include "esp_log.h"
-#include "esp_http_client.h"
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
+#include <cinttypes>
 #include <cstring>
+
+#include "../../log/FailureStreak.h"
+#include "MutedLibraryLogs.h"
 
 #define TAG "WifiHttpController"
 
 static Result make_error(const char *msg) { return {false, msg}; }
+
+namespace {
+
+// A server that does not answer is retried by the caller for as long as it
+// takes. Only the first failure of a streak is described; the following ones
+// would repeat the same ~20 lines (this file's, plus ESP-IDF's own) each time.
+croniot::log::FailureStreak g_failures;
+
+void reportFailure(const std::string& route, const char* cause) {
+    if (g_failures.recordFailure(cause)) {
+        ESP_LOGW(TAG, "POST %s failed: %s (repeats are not logged until it works again)", route.c_str(), cause);
+    }
+}
+
+}  // namespace
 
 Result WifiHttpController::sendHttpPost(const std::string& payload,
                                         const std::string& route)
@@ -27,7 +39,12 @@ Result WifiHttpController::sendHttpPost(const std::string& payload,
     const uint16_t    port  = NetworkManager::instance().serverPort;
     const std::string url   = "http://" + host + ":" + std::to_string(port) + route;
 
-    ESP_LOGI(TAG, "POST %s : %s", url.c_str(), payload.c_str());
+    // While the previous call failed, repeating its detail is noise.
+    const bool repeating = g_failures.quiet();
+    MutedLibraryLogs mutedLibraries(repeating);
+    const esp_log_level_t detail = repeating ? ESP_LOG_DEBUG : ESP_LOG_WARN;
+
+    ESP_LOG_LEVEL(repeating ? ESP_LOG_DEBUG : ESP_LOG_INFO, TAG, "POST %s : %s", url.c_str(), payload.c_str());
 
     /* ---------- Configuración ---------- */
     esp_http_client_config_t cfg{};
@@ -58,16 +75,17 @@ Result WifiHttpController::sendHttpPost(const std::string& payload,
     for (int attempt = 0; attempt <= MAX_RETRIES; ++attempt) {
         if (attempt > 0) {
             int delay_ms = BASE_DELAY_MS * (1 << (attempt - 1));
-            ESP_LOGW(TAG, "Retry %d/%d in %d ms...", attempt, MAX_RETRIES, delay_ms);
+            ESP_LOG_LEVEL(detail, TAG, "Retry %d/%d in %d ms...", attempt, MAX_RETRIES, delay_ms);
             vTaskDelay(pdMS_TO_TICKS(delay_ms));
         }
 
         /* ---------- Abrir conexión ---------- */
         esp_err_t err = esp_http_client_open(cli, payload.length());
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "Connection failed: %s", esp_err_to_name(err));
+            ESP_LOG_LEVEL(detail, TAG, "Connection failed: %s", esp_err_to_name(err));
             if (attempt == MAX_RETRIES) {
                 esp_http_client_cleanup(cli);
+                reportFailure(route, esp_err_to_name(err));
                 return Result(false, esp_err_to_name(err));
             }
             continue;
@@ -76,16 +94,20 @@ Result WifiHttpController::sendHttpPost(const std::string& payload,
         /* ---------- Enviar cuerpo ---------- */
         int wr = esp_http_client_write(cli, payload.c_str(), payload.length());
         if (wr < 0 || static_cast<size_t>(wr) != payload.length()) {
-            ESP_LOGW(TAG, "Write failed");
+            ESP_LOG_LEVEL(detail, TAG, "Write failed");
             esp_http_client_close(cli);
             if (attempt == MAX_RETRIES) {
                 esp_http_client_cleanup(cli);
+                reportFailure(route, "write failed");
                 return Result(false, "write failed");
             }
             continue;
         }
 
         /* ---------- Recibir respuesta ---------- */
+        if (const uint32_t failedBefore = g_failures.recordSuccess(); failedBefore > 0) {
+            ESP_LOGI(TAG, "POST %s reachable again after %" PRIu32 " failed calls", route.c_str(), failedBefore);
+        }
         int status      = esp_http_client_fetch_headers(cli);
         int content_len = esp_http_client_get_content_length(cli);
 

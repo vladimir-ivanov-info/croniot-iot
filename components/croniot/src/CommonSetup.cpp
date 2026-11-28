@@ -118,8 +118,8 @@ void CommonSetup::authenticateWithServerTask(void* pvParameters) {
             double jitter = static_cast<double>(esp_timer_get_time() % 1000) / 1000.0 * 0.3;
             uint64_t delayMs = croniot::telemetry::RetryPolicy::nextDelayMs(attempt, kAuthRetryBaseMs,
                                                                              kAuthRetryCapMs, jitter);
-            ESP_LOGW(TAG, "Server registration failed (attempt %" PRIu32 "), retrying in %" PRIu64 " s",
-                     attempt, delayMs / 1000);
+            ESP_LOGW(TAG, "Server registration failed (attempt %" PRIu32 ": %s), retrying in %" PRIu64 " s",
+                     attempt, AuthenticationController::instance().lastRegisterError().c_str(), delayMs / 1000);
             vTaskDelay(pdMS_TO_TICKS(delayMs));
         }
     } else {
