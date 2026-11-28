@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstring>
 #include "WifiNetworkConnectionController.h"
+#include "../StatusLed.h"
 
 static const char* TAG = "WifiNetworkConnectionController";
 
@@ -284,7 +285,9 @@ void WifiNetworkConnectionController::setWifiConnected(bool connected) {
     };
     gpio_config(&io_conf);
 
-    gpio_set_level(ledPin, connected ? 0 : 1);
+    // Lit while there is no WiFi. A firmware update may be blinking the LED
+    // right now; StatusLed keeps this level for when it stops.
+    croniot::network::StatusLed::instance().setBase(ledPin, !connected);
     wifiConnected = connected;
 
     ESP_LOGI(TAG, "###WIFI CONNECTED STATE: %s", wifiConnected ? "true" : "false");
