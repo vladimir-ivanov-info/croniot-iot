@@ -60,6 +60,7 @@ add_executable(host_tests
     FrameCodecTest.cpp
     FrameAccumulatorTest.cpp
     RetryPolicyTest.cpp
+    FailureStreakTest.cpp
     SegmentFilesTest.cpp
     UplinkSchedulerTest.cpp
     BatchEnvelopeTest.cpp

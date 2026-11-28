@@ -3,6 +3,17 @@
 #include "comm/MessageBus.h"
 #include "Redact.h"
 #include "esp_log.h"
+#include "log/FailureStreak.h"
+
+#include <cinttypes>
+
+namespace {
+// Registration is retried for as long as the server is unreachable (days, if
+// it comes to that). Only the first failed attempt is described in full; the
+// next ones leave a single line (CommonSetup's), so a long outage does not
+// leave thousands of records to upload when the server is back.
+croniot::log::FailureStreak g_registerStreak;
+}  // namespace
 
 bool AuthenticationController::init() {
     bool authenticationResult = false;
@@ -10,7 +21,9 @@ bool AuthenticationController::init() {
 
     UserCredentials credentials = Storage::instance().readUserCredentials();
 
-    ESP_LOGI("Auth", "Auth token %s", croniot::redact(credentials.deviceToken).c_str());
+    const bool repeating = g_registerStreak.quiet();
+    ESP_LOG_LEVEL(repeating ? ESP_LOG_DEBUG : ESP_LOG_INFO, "Auth", "Auth token %s",
+                  croniot::redact(credentials.deviceToken).c_str());
 
     if (!forceRegisterDevice &&
         !credentials.accountEmail.empty() &&
@@ -32,16 +45,29 @@ bool AuthenticationController::init() {
         authenticationResult = true;
 
     } else {
-        ESP_LOGI("Auth", "Stack high watermark: %d bytes", uxTaskGetStackHighWaterMark(NULL));
-        ESP_LOGI("Auth", "Credentials not found, trying to register device...");
+        ESP_LOG_LEVEL(repeating ? ESP_LOG_DEBUG : ESP_LOG_INFO, "Auth", "Stack high watermark: %d bytes",
+                      uxTaskGetStackHighWaterMark(NULL));
+        ESP_LOG_LEVEL(repeating ? ESP_LOG_DEBUG : ESP_LOG_INFO, "Auth",
+                      "Credentials not found, trying to register device...");
 
         Result resultRegisterDevice = registerDevice();
-        ESP_LOGI("Auth", "Register device result: success=%d, message=%s", resultRegisterDevice.success, resultRegisterDevice.message.c_str());
-
         if (resultRegisterDevice.success) {
+            const uint32_t failedBefore = g_registerStreak.recordSuccess();
+            lastRegisterError_.clear();
+            ESP_LOGI("Auth", "Register device result: success=1, message=%s", resultRegisterDevice.message.c_str());
+            if (failedBefore > 0) {
+                ESP_LOGI("Auth", "Registered after %" PRIu32 " failed attempts", failedBefore);
+            }
             registerSensorTypes();
             registerTasks();
             authenticationResult = true;
+        } else {
+            lastRegisterError_ = resultRegisterDevice.message;
+            // Said in full only the first time, or when the cause changes.
+            if (g_registerStreak.recordFailure(resultRegisterDevice.message)) {
+                ESP_LOGI("Auth", "Register device result: success=0, message=%s",
+                         resultRegisterDevice.message.c_str());
+            }
         }
     }
 
@@ -66,7 +92,9 @@ Result AuthenticationController::registerDevice() {
         Storage::instance().saveUserCredentials(newCreds);
         vTaskDelay(3000 / portTICK_PERIOD_MS);
     } else {
-        ESP_LOGE("Auth", "HTTP Request failed. Server online? Error: %s", result.message.c_str());
+        if (!g_registerStreak.quiet()) {
+            ESP_LOGE("Auth", "HTTP Request failed. Server online? Error: %s", result.message.c_str());
+        }
     }
 
     return result;
