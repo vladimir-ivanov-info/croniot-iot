@@ -516,10 +516,16 @@ Result Controller::download(const Manifest& m) {
 
     uint32_t total = 0;
     uint64_t startedMs = uptimeMs();
+    // Where the time goes: waiting for the socket, or writing to flash.
+    // (The next chunk is not read while the previous one is being written.)
+    uint64_t readUs = 0;
+    uint64_t writeUs = 0;
     uint32_t nextProgress = 256 * 1024;
     int reportedPercent = -1;
     for (;;) {
+        const int64_t readStart = esp_timer_get_time();
         int n = esp_http_client_read(client, reinterpret_cast<char*>(buf.get()), kChunkSize);
+        readUs += static_cast<uint64_t>(esp_timer_get_time() - readStart);
         if (n < 0) {
             mbedtls_sha256_free(&sha);
             return fail(ota, "download: read");
@@ -533,7 +539,10 @@ Result Controller::download(const Manifest& m) {
             mbedtls_sha256_free(&sha);
             return fail(ota, "size");
         }
-        if (esp_ota_write(ota, buf.get(), n) != ESP_OK) {
+        const int64_t writeStart = esp_timer_get_time();
+        const esp_err_t writeErr = esp_ota_write(ota, buf.get(), n);
+        writeUs += static_cast<uint64_t>(esp_timer_get_time() - writeStart);
+        if (writeErr != ESP_OK) {
             mbedtls_sha256_free(&sha);
             return fail(ota, "flash_write");
         }
@@ -554,6 +563,18 @@ Result Controller::download(const Manifest& m) {
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     network::StatusLed::instance().startBlink(kBlinkFinishMs);
+
+    {
+        const uint64_t totalMs = uptimeMs() - startedMs;
+        const uint32_t kbps = throughputKBps(total, totalMs);
+        ESP_LOGI(TAG, "download speed: %" PRIu32 " KB/s (%" PRIu64 " ms total, %" PRIu64 " ms reading, %" PRIu64
+                      " ms writing flash)",
+                 kbps, totalMs, readUs / 1000, writeUs / 1000);
+        log::event("ota_speed", log::Level::Info,
+                   {{"version", m.version}, {"kbps", std::to_string(kbps)}, {"totalMs", std::to_string(totalMs)},
+                    {"readMs", std::to_string(readUs / 1000)}, {"writeMs", std::to_string(writeUs / 1000)},
+                    {"requestId", m.requestId}});
+    }
 
     uint8_t digest[32];
     mbedtls_sha256_finish(&sha, digest);

@@ -245,3 +245,21 @@ TEST(OtaBuildTimeTest, GarbageGivesEmpty) {
     EXPECT_EQ(isoBuildTime("Nov  7 2026", "late"), "");
     EXPECT_EQ(isoBuildTime(nullptr, "15:12:16"), "");
 }
+
+TEST(OtaThroughputTest, KilobytesPerSecond) {
+    EXPECT_EQ(throughputKBps(2'048'000, 50'000), 40u);  // 2000 KB in 50 s
+    EXPECT_EQ(throughputKBps(1024, 1000), 1u);
+}
+
+TEST(OtaThroughputTest, RoundsDown) {
+    EXPECT_EQ(throughputKBps(1500, 1000), 1u);
+}
+
+TEST(OtaThroughputTest, NoTimeElapsedGivesZeroNotADivisionByZero) {
+    EXPECT_EQ(throughputKBps(4096, 0), 0u);
+}
+
+TEST(OtaThroughputTest, LargeImagesDoNotOverflow) {
+    // bytes * 1000 would overflow 32 bits.
+    EXPECT_EQ(throughputKBps(4'000'000'000u, 1'000'000), 3906u);
+}

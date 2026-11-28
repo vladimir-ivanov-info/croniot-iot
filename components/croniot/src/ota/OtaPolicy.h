@@ -136,6 +136,10 @@ int progressToReport(uint32_t written, uint32_t total, int lastReported, int ste
 // no spaces in an event's key=value message. Empty if it doesn't parse.
 std::string isoBuildTime(const char* date, const char* time);
 
+// Transfer speed in KB/s (1 KB = 1024 bytes) for `bytes` moved in `elapsedMs`,
+// rounded down; 0 when no time has passed.
+uint32_t throughputKBps(uint32_t bytes, uint64_t elapsedMs);
+
 std::string encodeRecord(const OtaRecord& record);
 OtaRecord decodeRecord(const std::string& blob);
 

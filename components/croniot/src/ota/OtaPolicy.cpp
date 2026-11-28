@@ -196,4 +196,9 @@ std::string isoBuildTime(const char* date, const char* time) {
     return out;
 }
 
+uint32_t throughputKBps(uint32_t bytes, uint64_t elapsedMs) {
+    if (elapsedMs == 0) return 0;
+    return static_cast<uint32_t>(static_cast<uint64_t>(bytes) * 1000 / 1024 / elapsedMs);
+}
+
 }  // namespace croniot::ota
