@@ -508,8 +508,20 @@ Result Controller::download(const Manifest& m) {
     if (status != 200) return fail(0, "download: http " + std::to_string(status));
     if (contentLength >= 0 && contentLength != static_cast<int64_t>(m.size)) return fail(0, "size");
 
+    // Erase what the image needs now, in one go, before reading the body.
+    // With OTA_WITH_SEQUENTIAL_WRITES the partition is erased sector by
+    // sector while the image is being received, and the board stopped
+    // responding in the middle of those erases (task watchdog, see
+    // PENDIENTES.md). Passing the size erases only m.size bytes, not the whole
+    // partition. It comes after the connection and the headers are checked, so
+    // a server that is down or answers an error costs no erase cycles; the
+    // server just waits meanwhile (its response write timeout is 5 minutes).
     esp_ota_handle_t ota = 0;
-    if (esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) return fail(0, "no_partition");
+    ESP_LOGI(TAG, "erasing %" PRIu32 " KB of %s", (m.size + 1023) / 1024, target->label);
+    const uint64_t eraseStartMs = uptimeMs();
+    if (esp_ota_begin(target, m.size, &ota) != ESP_OK) return fail(0, "no_partition");
+    const uint64_t eraseMs = uptimeMs() - eraseStartMs;
+    ESP_LOGI(TAG, "erased in %" PRIu64 " ms", eraseMs);
 
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -571,11 +583,12 @@ Result Controller::download(const Manifest& m) {
     {
         const uint64_t totalMs = uptimeMs() - startedMs;
         const uint32_t kbps = throughputKBps(total, totalMs);
-        ESP_LOGI(TAG, "download speed: %" PRIu32 " KB/s (%" PRIu64 " ms total, %" PRIu64 " ms reading, %" PRIu64
-                      " ms writing flash)",
-                 kbps, totalMs, readUs / 1000, writeUs / 1000);
+        ESP_LOGI(TAG, "download speed: %" PRIu32 " KB/s (%" PRIu64 " ms total after erasing for %" PRIu64
+                      " ms, %" PRIu64 " ms reading, %" PRIu64 " ms writing flash)",
+                 kbps, totalMs, eraseMs, readUs / 1000, writeUs / 1000);
         log::event("ota_speed", log::Level::Info,
                    {{"version", m.version}, {"kbps", std::to_string(kbps)}, {"totalMs", std::to_string(totalMs)},
+                    {"eraseMs", std::to_string(eraseMs)},
                     {"readMs", std::to_string(readUs / 1000)}, {"writeMs", std::to_string(writeUs / 1000)},
                     {"requestId", m.requestId}});
     }
