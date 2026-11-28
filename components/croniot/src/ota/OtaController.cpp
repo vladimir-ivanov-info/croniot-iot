@@ -28,6 +28,7 @@
 
 #include "Ota.h"
 #include "OtaManifest.h"
+#include "../network/StatusLed.h"
 #include "OtaPolicy.h"
 #include "Storage.h"
 #include "comm/MessageBus.h"
@@ -65,6 +66,13 @@ constexpr int kHttpTimeoutMs = 15000;
 // ota_progress every 10 %: ten small events per update, enough for a
 // progress bar without filling the journal.
 constexpr int kProgressStepPercent = 10;
+
+// The network LED blinks during an update (half period: lit, then dark).
+// Slow while the image arrives (it is written to flash as it comes, there is
+// no separate flashing step), fast while it is checked and marked as the one
+// to boot, which is the last stretch before the restart.
+constexpr uint32_t kBlinkDownloadMs = 250;
+constexpr uint32_t kBlinkFinishMs = 100;
 
 uint64_t uptimeMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
 
@@ -420,8 +428,10 @@ void Controller::handlePendingManifest() {
 
     log::event("ota_download_started", log::Level::Info,
                {{"version", m.version}, {"from", runningVersion_}, {"requestId", m.requestId}});
+    network::StatusLed::instance().startBlink(kBlinkDownloadMs);
     Result result = download(m);
     if (!result.success) {
+        network::StatusLed::instance().stopBlink();
         ESP_LOGW(TAG, "update to %s failed: %s", m.version.c_str(), result.message.c_str());
         log::event("ota_failed", log::Level::Warn,
                    {{"version", m.version}, {"requestId", m.requestId}, {"reason", result.message}});
@@ -543,6 +553,7 @@ Result Controller::download(const Manifest& m) {
     }
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
+    network::StatusLed::instance().startBlink(kBlinkFinishMs);
 
     uint8_t digest[32];
     mbedtls_sha256_finish(&sha, digest);

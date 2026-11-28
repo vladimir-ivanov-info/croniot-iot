@@ -29,6 +29,7 @@ idf_component_register(
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskType.cpp
         
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/NetworkManager.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/network/StatusLed.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/connection_provider/NetworkConnectionProvider.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/connection_provider/Sim7600NetworkConnectionController.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/connection_provider/WifiNetworkConnectionController.cpp
