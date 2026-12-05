@@ -24,4 +24,12 @@ void setUpdateGate(std::function<bool()> canUpdateNow);
 // non-blocking.
 void setBeforeRestart(std::function<void()> prepare);
 
+// Run on the croniot_ota task right before the update starts erasing and
+// writing the other app partition, and right after it stops (also when it
+// fails halfway). Use them to quiet what must not run during long flash
+// operations - e.g. I2C reads, whose interrupt is off while the flash is
+// busy. Both are called exactly once per download attempt. Keep them short
+// and non-blocking.
+void setFlashWriteHooks(std::function<void()> onStart, std::function<void()> onEnd);
+
 }  // namespace croniot::ota
