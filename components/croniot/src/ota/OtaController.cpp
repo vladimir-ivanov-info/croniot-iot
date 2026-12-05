@@ -85,6 +85,8 @@ struct SelfTest {
 std::vector<SelfTest> g_selfTests;
 std::function<bool()> g_gate;
 std::function<void()> g_beforeRestart;
+std::function<void()> g_flashWriteStart;
+std::function<void()> g_flashWriteEnd;
 
 // Facts the policy needs that only this file can observe.
 class Controller {
@@ -430,7 +432,11 @@ void Controller::handlePendingManifest() {
     log::event("ota_download_started", log::Level::Info,
                {{"version", m.version}, {"from", runningVersion_}, {"requestId", m.requestId}});
     network::StatusLed::instance().startBlink(kBlinkDownloadMs);
+    // Around the whole download, not only the erase: every esp_ota_write()
+    // is a flash operation too, and download() has many return paths.
+    if (g_flashWriteStart) g_flashWriteStart();
     Result result = download(m);
+    if (g_flashWriteEnd) g_flashWriteEnd();
     if (!result.success) {
         network::StatusLed::instance().stopBlink();
         ESP_LOGW(TAG, "update to %s failed: %s", m.version.c_str(), result.message.c_str());
@@ -631,6 +637,11 @@ void registerSelfTest(const char* name, std::function<bool()> check) {
 void setUpdateGate(std::function<bool()> canUpdateNow) { g_gate = std::move(canUpdateNow); }
 
 void setBeforeRestart(std::function<void()> prepare) { g_beforeRestart = std::move(prepare); }
+
+void setFlashWriteHooks(std::function<void()> onStart, std::function<void()> onEnd) {
+    g_flashWriteStart = std::move(onStart);
+    g_flashWriteEnd = std::move(onEnd);
+}
 
 void begin(const CroniotConfig::RemoteCfg& remote) {
 #if CONFIG_CRONIOT_OTA_ENABLE

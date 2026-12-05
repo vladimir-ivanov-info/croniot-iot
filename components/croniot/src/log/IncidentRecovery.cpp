@@ -14,6 +14,7 @@
 #include "LogRouter.h"
 #include "NoinitRing.h"
 #include "RtcCriticalStore.h"
+#include "WdtSnapshot.h"
 
 namespace croniot::log {
 
@@ -69,6 +70,11 @@ void IncidentRecovery::run() {
     summary.coredumpPresent = false;
 #endif
 
+    // Taken (and forgotten) on every boot, so a stale one is never reported
+    // against a later incident.
+    char wdtSnapshot[200];
+    const bool haveWdtSnapshot = WdtSnapshot::take(wdtSnapshot, sizeof(wdtSnapshot));
+
     if (!shouldRaiseIncident(summary)) return;
 
     char message[196];
@@ -105,6 +111,15 @@ void IncidentRecovery::run() {
     record.setMessage(message);
     LogRouter::instance().pushEvent(record);
     Journal::instance().appendEvent(record);
+
+    if (haveWdtSnapshot) {
+        LogRecord snapshot{};
+        snapshot.level = Level::Error;
+        snapshot.setTag("wdt_snapshot");
+        snapshot.setMessage(wdtSnapshot);
+        LogRouter::instance().pushEvent(snapshot);
+        Journal::instance().appendEvent(snapshot);
+    }
 }
 
 }  // namespace croniot::log
