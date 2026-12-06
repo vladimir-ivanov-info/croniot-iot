@@ -14,10 +14,11 @@
 #include "sdkconfig.h"
 
 #if CONFIG_IDF_TARGET_ESP32C6
+#include "soc/soc.h"
 #include "soc/interrupt_matrix_reg.h"
 #include "soc/interrupts.h"
 #include "soc/intpri_reg.h"
-#include "soc/soc.h"
+#include "soc/plic_reg.h"
 #endif
 
 // Defined (not static) in ESP-IDF's FreeRTOS RISC-V port, port.c.
@@ -40,10 +41,12 @@ struct Snapshot {
     uint32_t interruptNesting;
     uint32_t schedulerRunning;
     int32_t schedulerState;  // xTaskGetSchedulerState()
-    // ESP32-C6 interrupt controller (INTPRI) and matrix (INTMTX).
-    uint32_t enabledLines;   // INTPRI_CORE0_CPU_INT_ENABLE: CPU lines enabled
-    uint32_t pendingLines;   // INTPRI_CORE0_CPU_INT_EIP_STATUS: CPU lines pending
-    uint32_t threshold;      // INTPRI_CORE0_CPU_INT_THRESH (here: the watchdog ISR's own level)
+    // ESP32-C6 interrupt controller (PLIC: enable/pending/threshold/priorities; the
+    // INTPRI_CORE0_CPU_INT_* registers are NOT the live ones and always read 0)
+    // and matrix (INTMTX). Only the yield request lives in INTPRI.
+    uint32_t enabledLines;   // PLIC_MXINT_ENABLE: CPU lines enabled
+    uint32_t pendingLines;   // PLIC_EMIP_STATUS: CPU lines pending
+    uint32_t threshold;      // PLIC_MXINT_THRESH (here: the watchdog ISR's own level)
     uint32_t yieldRequest;   // INTPRI_CPU_INTR_FROM_CPU_0: 1 = a yield is requested and not taken
     uint32_t yieldLine;      // CPU line the yield interrupt is routed to
     uint32_t yieldPriority;  // priority of that line
@@ -70,7 +73,7 @@ inline uint32_t lineOf(int source) {
     return REG_READ(DR_REG_INTMTX_BASE + 4 * source) & 0x1f;
 }
 inline uint32_t priorityOf(uint32_t line) {
-    return REG_READ(INTPRI_CORE0_CPU_INT_PRI_0_REG + 4 * line);
+    return REG_READ(PLIC_MXINT_PRI_REG(line));
 }
 #endif
 
@@ -114,9 +117,9 @@ extern "C" void esp_task_wdt_isr_user_handler(void) {
     s.schedulerRunning = port_xSchedulerRunning[0];
     s.schedulerState = static_cast<int32_t>(xTaskGetSchedulerState());
 #if CONFIG_IDF_TARGET_ESP32C6
-    s.enabledLines = REG_READ(INTPRI_CORE0_CPU_INT_ENABLE_REG);
-    s.pendingLines = REG_READ(INTPRI_CORE0_CPU_INT_EIP_STATUS_REG);
-    s.threshold = REG_READ(INTPRI_CORE0_CPU_INT_THRESH_REG);
+    s.enabledLines = REG_READ(PLIC_MXINT_ENABLE_REG);
+    s.pendingLines = REG_READ(PLIC_EMIP_STATUS_REG);
+    s.threshold = REG_READ(PLIC_MXINT_THRESH_REG);
     s.yieldRequest = REG_READ(INTPRI_CPU_INTR_FROM_CPU_0_REG);
     s.yieldLine = croniot::log::lineOf(ETS_FROM_CPU_INTR0_SOURCE);
     s.yieldPriority = croniot::log::priorityOf(s.yieldLine);
