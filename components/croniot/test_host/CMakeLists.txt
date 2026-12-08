@@ -74,6 +74,7 @@ add_executable(host_tests
     WifiCredentialsTest.cpp
     WifiSetupDialogTest.cpp
     TaskLifecycleTest.cpp
+    RecentTaskUidsTest.cpp
 )
 
 target_include_directories(host_tests PRIVATE
