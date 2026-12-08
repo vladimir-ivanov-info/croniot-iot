@@ -41,6 +41,11 @@ public:
 
     void enqueueTaskProgressUpdate(TaskProgressUpdate& taskProgressUpdate);
 
+    // Safety net for TaskBase::runTask(): if the task reported RUNNING and
+    // returned without a terminal state, report ERROR so it doesn't stay
+    // RUNNING forever.
+    void finishIfStillRunning(int taskTypeUid, int taskUid);
+
 private:
     std::list<TaskType> taskTypes;
     std::list<TaskBase*> tasks;
@@ -65,6 +70,9 @@ private:
     QueueHandle_t progressUpdateQueue;
 
     void runTaskRightNow(TaskData& taskData);
+
+    // On boot: ABORTED for every task a restart interrupted (TaskRunRecord).
+    void reportInterruptedTasks();
 
 
 };
