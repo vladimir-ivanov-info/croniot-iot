@@ -179,117 +179,143 @@ void Storage::saveUserCredentials(const UserCredentials &credentials) {
     cJSON_free(jsonStr);
 }
 
-std::map<int, std::string> Storage::getTasksForCurrentDateTime() {
-    std::map<int, std::string> result;
+namespace {
+// Flat directory, one file per task (Tasks/ScheduledTask.h for the format).
+// Before 2026-12 the code wrote to "/tasks/<type>/HH/MM/", outside the
+// LittleFS mount point, so nothing was ever stored there.
+constexpr const char* kScheduledTasksDir = "/littlefs/scheduled_tasks";
+constexpr const char* kTmpSuffix = ".tmp";
 
-    DateTime* currentDateTime = CurrentDateTimeController::instance().getDateTime(); // <-- Esto ya está migrado
+std::string scheduledTaskPath(const std::string& fileName) {
+    return std::string(kScheduledTasksDir) + "/" + fileName;
+}
 
-    char pathToSeek[64];
-    snprintf(pathToSeek, sizeof(pathToSeek), "/tasks/2/%02d/%02d/", currentDateTime->hour, currentDateTime->minute);
+bool endsWith(const std::string& text, const char* suffix) {
+    size_t n = strlen(suffix);
+    return text.size() >= n && text.compare(text.size() - n, n, suffix) == 0;
+}
 
-    std::vector<std::string> files = getFilesInDirectory(pathToSeek);
+bool ensureScheduledTasksDir() {
+    struct stat st;
+    if (stat(kScheduledTasksDir, &st) == 0) return S_ISDIR(st.st_mode);
+    if (mkdir(kScheduledTasksDir, 0775) != 0) {
+        ESP_LOGE(TAG, "Could not create %s", kScheduledTasksDir);
+        return false;
+    }
+    return true;
+}
 
-    for (const std::string& filePath : files) {
-        FILE* file = fopen(filePath.c_str(), "r");
-        if (file) {
-            fseek(file, 0, SEEK_END);
-            size_t size = ftell(file);
-            rewind(file);
+// Regular files of the directory, by name.
+std::vector<std::string> listScheduledTaskFiles() {
+    std::vector<std::string> names;
+    DIR* dir = opendir(kScheduledTasksDir);
+    if (!dir) return names;  // never created: nothing stored
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != nullptr) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        if (entry->d_type == DT_DIR) continue;
+        names.emplace_back(entry->d_name);
+    }
+    closedir(dir);
+    return names;
+}
 
-            std::string fileContent(size, '\0');
-            fread(&fileContent[0], 1, size, file);
-            fclose(file);
+// Whole file, unless it is larger than `maxBytes`.
+bool readSmallFile(const std::string& path, size_t maxBytes, std::string& out) {
+    FILE* file = fopen(path.c_str(), "r");
+    if (!file) return false;
+    out.clear();
+    char buf[256];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0) {
+        if (out.size() + n > maxBytes) {
+            ok = false;
+            break;
+        }
+        out.append(buf, n);
+    }
+    if (ferror(file)) ok = false;
+    fclose(file);
+    return ok;
+}
+}  // namespace
 
-            result[2] = fileContent;
+bool Storage::saveScheduledTask(const croniot::tasks::ScheduledTask& task, uint32_t uniqueSuffix,
+                                std::string& error) {
+    if (!ensureScheduledTasksDir()) {
+        error = "could not create the scheduled tasks folder";
+        return false;
+    }
 
-            // Remove the file afterward
-            remove(filePath.c_str());
+    const std::string fileName = croniot::tasks::fileNameFor(task, uniqueSuffix);
+    const std::string path = scheduledTaskPath(fileName);
+    const std::string tmpPath = path + kTmpSuffix;
+
+    // A duplicate delivery of the same order replaces its file, so it does
+    // not count against the limit.
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        int stored = 0;
+        for (const std::string& name : listScheduledTaskFiles()) {
+            if (!endsWith(name, kTmpSuffix)) ++stored;
+        }
+        if (stored >= croniot::tasks::kMaxScheduledTasks) {
+            error = "too many scheduled tasks (" + std::to_string(stored) + ")";
+            return false;
         }
     }
 
+    // Written aside and renamed (atomic in LittleFS): a power cut never
+    // leaves a half-written task that would run with missing parameters.
+    const std::string content = croniot::tasks::serialize(task);
+    FILE* file = fopen(tmpPath.c_str(), "w");
+    if (!file) {
+        error = "could not open " + tmpPath;
+        return false;
+    }
+    size_t written = fwrite(content.data(), 1, content.size(), file);
+    bool closed = fclose(file) == 0;
+    if (written != content.size() || !closed) {
+        remove(tmpPath.c_str());
+        error = "could not write " + tmpPath;
+        return false;
+    }
+    if (rename(tmpPath.c_str(), path.c_str()) != 0) {
+        remove(tmpPath.c_str());
+        error = "could not rename to " + path;
+        return false;
+    }
+    ESP_LOGI(TAG, "Scheduled task saved: %s (at %s)", path.c_str(),
+             croniot::tasks::formatTimeOfDay(task.minuteOfDay).c_str());
+    return true;
+}
+
+std::vector<Storage::StoredScheduledTask> Storage::readScheduledTasks() {
+    std::vector<StoredScheduledTask> result;
+    for (const std::string& name : listScheduledTaskFiles()) {
+        const std::string path = scheduledTaskPath(name);
+        if (endsWith(name, kTmpSuffix)) {
+            // Left by a power cut between write and rename: never complete.
+            ESP_LOGW(TAG, "Removing unfinished %s", path.c_str());
+            remove(path.c_str());
+            continue;
+        }
+        std::string content;
+        StoredScheduledTask stored;
+        stored.fileName = name;
+        if (!readSmallFile(path, croniot::tasks::kMaxScheduledTaskBytes, content) ||
+            !croniot::tasks::deserialize(content, stored.task)) {
+            // Otherwise it would be read, and logged, every minute forever.
+            ESP_LOGE(TAG, "Removing unreadable scheduled task %s", path.c_str());
+            remove(path.c_str());
+            continue;
+        }
+        result.push_back(std::move(stored));
+    }
     return result;
 }
 
-
-
-void Storage::saveFutureTask(int taskTypeId, TaskData taskData) {
-    const std::string& time = taskData.parametersValues[2]; // asumiendo clave "2" contiene "HH:MM"
-    size_t colonPos = time.find(':');
-    if (colonPos == std::string::npos) {
-        ESP_LOGW(TAG, "Invalid time format");
-        return;
-    }
-
-    std::string hourStr = time.substr(0, colonPos);
-    std::string minuteStr = time.substr(colonPos + 1);
-
-    std::string basePath = "/tasks/" + std::to_string(taskTypeId) + "/" + hourStr + "/" + minuteStr;
-    //std::string filePath = basePath + "/task_" + taskData.taskUid;
-    std::string filePath = basePath + "/task_" + std::to_string(taskData.taskUid);
-
-
-    // 🔧 Crear directorios intermedios
-    std::string path = "";
-    std::istringstream iss(basePath);
-    std::string token;
-    while (std::getline(iss, token, '/')) {
-        if (token.empty()) continue;
-        path += "/" + token;
-
-        struct stat st;
-        if (stat(path.c_str(), &st) != 0) {
-            int res = mkdir(path.c_str(), 0775);
-            if (res != 0) {
-                ESP_LOGW(TAG, "Failed to create directory: %s", path.c_str());
-                return;
-            }
-        }
-    }
-
-    // 💾 Guardar archivo
-    FILE* file = fopen(filePath.c_str(), "w");
-    if (!file) {
-        ESP_LOGW(TAG, "Failed to open file for writing: %s", filePath.c_str());
-        return;
-    }
-
-    for (const auto& pair : taskData.parametersValues) {
-        std::string line = std::to_string(pair.first) + "=" + pair.second + "\n";
-        fwrite(line.c_str(), 1, line.length(), file);
-    }
-
-    fclose(file);
-    ESP_LOGI(TAG, "Future task saved at: %s", filePath.c_str());
-}
-
-std::vector<std::string> Storage::getFilesInDirectory(const std::string& directoryPath) {
-    std::vector<std::string> fileList;
-    DIR* dir = opendir(directoryPath.c_str());
-    if (!dir) {
-        //TODO ESP_LOGE(TAG, "Error opening directory '%s'", directoryPath.c_str());
-        return fileList;
-    }
-
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != nullptr) {
-        // Skip "." and ".."
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-            continue;
-        }
-
-        std::string fullPath = directoryPath + "/" + entry->d_name;
-
-        struct stat st;
-        if (stat(fullPath.c_str(), &st) == 0) {
-            // Regular file?
-            if (S_ISREG(st.st_mode)) {
-                fileList.push_back(fullPath);
-            }
-        } else {
-            ESP_LOGW(TAG, "Could not stat '%s'", fullPath.c_str());
-        }
-    }
-
-    closedir(dir);
-    return fileList;
+bool Storage::removeScheduledTask(const std::string& fileName) {
+    return remove(scheduledTaskPath(fileName).c_str()) == 0;
 }

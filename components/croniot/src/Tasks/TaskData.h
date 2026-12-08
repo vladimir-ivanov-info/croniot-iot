@@ -2,12 +2,13 @@
 #define TASKDATA_H
 
 #include <map>
+#include <string>
 
 class TaskData {
 
     public:
-        int taskTypeUid;
-        int taskUid;
+        int taskTypeUid = 0;
+        int taskUid = 0;
         std::map<int, std::string> parametersValues;
 
 };

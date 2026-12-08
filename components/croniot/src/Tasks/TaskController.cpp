@@ -5,6 +5,7 @@
 #include "esp_timer.h"
 #include "CJsonPtr.h"
 #include "TaskController.h"
+#include "TaskScheduler.h"
 #include "comm/MessageBus.h"
 
 void TaskController::init(){
@@ -25,7 +26,8 @@ void TaskController::init(){
         ESP_LOGI("TaskController", "task->run %d", task->getUid());
     }
 
-    xTaskCreate(taskFunction, "TaskController", 4096, this, 5, &taskHandle);
+    // 6 KB: it reads and writes the scheduled tasks in LittleFS.
+    xTaskCreate(taskFunction, "TaskController", 6144, this, 5, &taskHandle);
 
     xTaskCreate(taskProgressUpdateFunction, "TaskProgressUpdateFunction", 2*4096, this, 5, &taskProgressUpdateHandle);
 
@@ -42,24 +44,17 @@ void TaskController::taskFunction(void* pvParameters) {
     while (true) {
         vTaskDelay(1000 / portTICK_PERIOD_MS);
 
-        auto currentTasks = Storage::instance().getTasksForCurrentDateTime();
-
-        if(!currentTasks.empty()){
-            ESP_LOGW("TaskController", "getTasksForCurrentDateTime returned %d tasks", currentTasks.size());
+        // Scheduled tasks (Tasks/TaskScheduler.h): store the new ones here,
+        // where the stack has room for LittleFS, then run those whose
+        // minute has come.
+        for (TaskScheduler::StoreOutcome& outcome : TaskScheduler::instance().storePending()) {
+            TaskProgressUpdate update(outcome.task.taskTypeUid, outcome.task.taskUid,
+                                      outcome.stored ? "STORED_LOCALLY_IN_DESTINATION" : "ERROR", 0.0, outcome.error);
+            taskInstance->enqueueTaskProgressUpdate(update);
         }
-
-        for(const auto& taskParameters: currentTasks){
-            int taskUid = taskParameters.first;
-            auto parameters = taskInstance->stringToMap(taskParameters.second);
-            SimpleTaskData simpleTaskData(taskUid, parameters);
-
-            ESP_LOGI("TaskController", "Executing Task UID: %d", taskUid);
-
-            for(TaskBase *task : taskInstance->tasks){
-                if(task->getUid() == taskUid){
-                    task->enqueueMessage(simpleTaskData);
-                }
-            }
+        for (TaskData& taskData : TaskScheduler::instance().takeDue()) {
+            ESP_LOGI("TaskController", "Running scheduled task %d/%d", taskData.taskTypeUid, taskData.taskUid);
+            taskInstance->runTaskRightNow(taskData);
         }
     }
 }
@@ -87,29 +82,6 @@ void TaskController::taskProgressUpdateFunction(void* pvParameters) {
                      (t1-t0), (t2-t1), (t2-t0), message.c_str());
         }
     }
-}
-
-std::map<int, std::string> TaskController::stringToMap(const std::string& input) {
-    std::map<int, std::string> result;
-    std::istringstream stream(input);
-    std::string line;
-
-    while (std::getline(stream, line)) {
-        auto pos = line.find('=');
-        if (pos == std::string::npos) continue;
-
-        std::string keyStr = line.substr(0, pos);
-        std::string value = line.substr(pos + 1);
-        //TODO:
-        //try {
-            int key = std::stoi(keyStr);
-            result[key] = value;
-        //} catch (...) {
-       //     continue;
-        //}
-    }
-
-    return result;
 }
 
 TaskData TaskController::processMessage(const std::string& message) {
@@ -183,15 +155,20 @@ void TaskController::processMessageTaskData(int taskTypeUid, const std::string& 
         ESP_LOGI("TaskController", " %d  --- %s", par.first, par.second.c_str());
     }
 
-    if(taskData.parametersValues.find(COMMON_TASK_PARAMETER_TIME) != taskData.parametersValues.end()){
-        std::string time = taskData.parametersValues[COMMON_TASK_PARAMETER_TIME];
-        if(CurrentDateTimeController::instance().isCurrentTime(time)){
+    // With a start time, the task may be kept in flash for later; the
+    // TaskController task stores it and reports STORED_LOCALLY_IN_DESTINATION.
+    std::string scheduleError;
+    switch (TaskScheduler::instance().accept(taskData, scheduleError)) {
+        case TaskScheduler::Decision::RunNow:
             runTaskRightNow(taskData);
-        } else {
-            Storage::instance().saveFutureTask(taskTypeUid, taskData);
+            break;
+        case TaskScheduler::Decision::Deferred:
+            break;
+        case TaskScheduler::Decision::Rejected: {
+            TaskProgressUpdate rejected(taskData.taskTypeUid, taskData.taskUid, "ERROR", 0.0, scheduleError);
+            enqueueTaskProgressUpdate(rejected);
+            break;
         }
-    } else {
-        runTaskRightNow(taskData);
     }
 }
 

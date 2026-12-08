@@ -39,6 +39,7 @@ add_executable(host_tests
     ${CRONIOT_SRC}/ota/OtaPolicy.cpp
     ${CRONIOT_SRC}/provision/WifiCredentials.cpp
     ${CRONIOT_SRC}/provision/WifiSetupDialog.cpp
+    ${CRONIOT_SRC}/Tasks/ScheduledTask.cpp
 
     BleChannelLogicTest.cpp
     MessageBusRoutingTest.cpp
@@ -73,6 +74,7 @@ add_executable(host_tests
     OtaPolicyTest.cpp
     WifiCredentialsTest.cpp
     WifiSetupDialogTest.cpp
+    ScheduledTaskTest.cpp
 )
 
 target_include_directories(host_tests PRIVATE
