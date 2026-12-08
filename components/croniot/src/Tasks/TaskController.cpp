@@ -8,6 +8,7 @@
 #include "comm/MessageBus.h"
 #include "esp_system.h"
 #include "log/Log.h"
+#include "Tasks/TaskDedup.h"
 #include "Tasks/TaskLifecycle.h"
 #include "Tasks/TaskRunRecord.h"
 
@@ -211,6 +212,13 @@ void TaskController::processMessageTaskData(int taskTypeUid, const std::string& 
 
     TaskData taskData = processMessage(message);
         ESP_LOGI("TaskController", "Processing MQTT message TaskData %d", taskData.taskTypeUid);
+
+    // The server resends a task until it hears from the device, and MQTT
+    // delivers at least once: a repeated taskUid must not run again.
+    if (!croniot::task::dedup::acceptOnce(taskData.taskUid)) {
+        ESP_LOGW("TaskController", "Ignoring repeated task %d (type %d)", taskData.taskUid, taskData.taskTypeUid);
+        return;
+    }
 
 
     TaskProgressUpdate update(taskData.taskTypeUid, taskData.taskUid, "RECEIVED", 0.0, "");
