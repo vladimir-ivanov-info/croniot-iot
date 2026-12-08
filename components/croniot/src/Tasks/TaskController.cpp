@@ -6,6 +6,47 @@
 #include "CJsonPtr.h"
 #include "TaskController.h"
 #include "comm/MessageBus.h"
+#include "esp_system.h"
+#include "log/Log.h"
+#include "Tasks/TaskLifecycle.h"
+#include "Tasks/TaskRunRecord.h"
+
+namespace {
+
+const char* resetReasonText(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON: return "power-on";
+        case ESP_RST_EXT: return "external reset";
+        case ESP_RST_SW: return "software restart";
+        case ESP_RST_PANIC: return "crash";
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT: return "watchdog";
+        case ESP_RST_DEEPSLEEP: return "deep sleep";
+        case ESP_RST_BROWNOUT: return "brownout";
+        default: return "other";
+    }
+}
+
+// The durable copy of a terminal state: an event goes through the Journal
+// and the Uplink, which resends it until the server acks it, so it
+// survives a lost MQTT publish or a restart right after the task ends.
+// The server applies it only if the task is not already in that state.
+void recordFinalState(const TaskProgressUpdate& update) {
+    // LogRecord messages are capped at 200 characters; "error" goes last
+    // because the server reads each value up to the next " key=".
+    std::string error = update.errorMessage.substr(0, 120);
+    croniot::log::Level level = update.state == croniot::task::kStateCompleted
+                                    ? croniot::log::Level::Info
+                                    : croniot::log::Level::Warn;
+    croniot::log::event(croniot::task::kFinalStateEvent, level,
+                        {{"taskTypeUid", std::to_string(update.taskTypeUid)},
+                         {"taskUid", std::to_string(update.taskUid)},
+                         {"state", update.state},
+                         {"error", error}});
+}
+
+}  // namespace
 
 void TaskController::init(){
 
@@ -15,6 +56,10 @@ void TaskController::init(){
     if (progressUpdateQueue == nullptr) {
         ESP_LOGE("TaskController", "Failed to create progressUpdateQueue");
     }
+
+    // Before the tasks start (and subscribe): a new task of the same type
+    // would overwrite the record of the interrupted one.
+    reportInterruptedTasks();
 
     
     for(TaskBase *task : tasks){
@@ -254,7 +299,40 @@ std::string TaskController::byteArrayToString(uint8_t* data, unsigned int length
     return std::string(reinterpret_cast<char*>(data), length);
 }
 
+void TaskController::reportInterruptedTasks() {
+    const char* reason = resetReasonText(esp_reset_reason());
+    for (TaskBase* task : tasks) {
+        if (task == nullptr) continue;
+        int taskUid = 0;
+        if (!croniot::task::runrecord::takeInterrupted(task->getUid(), &taskUid)) continue;
+
+        ESP_LOGW("TaskController", "Task %d of type %d was interrupted by a restart (%s)",
+                 taskUid, task->getUid(), reason);
+        TaskProgressUpdate aborted(task->getUid(), taskUid, croniot::task::kStateAborted, 0.0f,
+                                   std::string("The device restarted while the task was running (") +
+                                       reason + ")");
+        enqueueTaskProgressUpdate(aborted);
+    }
+}
+
+void TaskController::finishIfStillRunning(int taskTypeUid, int taskUid) {
+    if (!croniot::task::runrecord::isRunning(taskTypeUid, taskUid)) return;
+    ESP_LOGW("TaskController", "Task %d of type %d ended without a final state", taskUid, taskTypeUid);
+    TaskProgressUpdate error(taskTypeUid, taskUid, croniot::task::kStateError, 0.0f,
+                             "The task ended without reporting a result");
+    enqueueTaskProgressUpdate(error);
+}
+
 void TaskController::enqueueTaskProgressUpdate(TaskProgressUpdate& taskProgressUpdate){
+    // Bookkeeping first, in the task's own thread: the record of a started
+    // task is in NVS before the task touches any hardware.
+    if (taskProgressUpdate.state == croniot::task::kStateRunning && taskProgressUpdate.taskUid >= 0) {
+        croniot::task::runrecord::markRunning(taskProgressUpdate.taskTypeUid, taskProgressUpdate.taskUid);
+    } else if (croniot::task::isTerminalState(taskProgressUpdate.state)) {
+        croniot::task::runrecord::clear(taskProgressUpdate.taskTypeUid, taskProgressUpdate.taskUid);
+        recordFinalState(taskProgressUpdate);
+    }
+
     if (progressUpdateQueue == nullptr) return;
 
     auto* copy = new TaskProgressUpdate(taskProgressUpdate);

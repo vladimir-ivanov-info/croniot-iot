@@ -73,6 +73,7 @@ add_executable(host_tests
     OtaPolicyTest.cpp
     WifiCredentialsTest.cpp
     WifiSetupDialogTest.cpp
+    TaskLifecycleTest.cpp
 )
 
 target_include_directories(host_tests PRIVATE

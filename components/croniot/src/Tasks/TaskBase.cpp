@@ -2,6 +2,7 @@
 #include <cstring>
 #include "CJsonPtr.h"
 #include "esp_timer.h"
+#include "TaskController.h"
 
 #define TAG "TaskBase"
 
@@ -44,6 +45,11 @@ void TaskBase::enqueueMessage(SimpleTaskData& taskData){
     }
 }
 
+
+void TaskBase::runTask(SimpleTaskData& taskData) {
+    executeTask(taskData);
+    TaskController::instance().finishIfStillRunning(getUid(), taskData.taskUid);
+}
 
 void TaskBase::taskFunction(void* pvParameters) {
     TaskBase* taskInstance = static_cast<TaskBase*>(pvParameters);

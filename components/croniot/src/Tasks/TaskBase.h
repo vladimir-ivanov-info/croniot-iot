@@ -42,6 +42,11 @@ protected:
 
     virtual void executeTask(SimpleTaskData& taskData) = 0;
 
+    // What loop() should call instead of executeTask(): runs it and, if the
+    // task reported RUNNING but returned without COMPLETED/ERROR, reports
+    // ERROR for it. Every started task ends in a terminal state.
+    void runTask(SimpleTaskData& taskData);
+
     std::string byteArrayToString(uint8_t* data, unsigned int length);
 
     TaskData processMessage(const std::string& taskDataJson);
