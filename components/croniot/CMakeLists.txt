@@ -25,6 +25,8 @@ idf_component_register(
 
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskBase.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskController.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskScheduler.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/ScheduledTask.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskProgressUpdate.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Tasks/TaskType.cpp
         
